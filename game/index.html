@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>When the Mountain Calls — The ASCII Roguelike</title>
+<style>
+:root{--bg:#0b0e14;--panel:#121826;--ink:#d8e2f0;--dim:#7d8aa5;--gold:#facf1a;--line:#26314a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 700px at 50% -10%,#1b2742,var(--bg));color:var(--ink);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-height:100vh}
+header{display:flex;justify-content:space-between;align-items:baseline;padding:10px 18px 4px;max-width:1440px;margin:auto}
+h1{font-size:19px;margin:0;letter-spacing:.06em}h1 b{color:var(--gold)} .sub{color:var(--dim);font-size:12px}
+main{display:flex;gap:12px;max-width:1440px;margin:auto;padding:8px 14px 14px;align-items:flex-start}
+#stage{flex:1;background:#0d1322;border:1px solid var(--line);border-radius:10px;padding:10px;box-shadow:0 18px 50px #0009}
+#map{font-size:22px;line-height:1.08;letter-spacing:4px;white-space:pre;text-align:center;user-select:none;font-weight:600}
+#banner{text-align:center;min-height:24px;font-size:15px;color:var(--gold);padding:2px}
+aside{width:330px;display:flex;flex-direction:column;gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:12.5px;line-height:1.5}
+.card h2{font-size:11px;letter-spacing:.18em;color:var(--dim);margin:0 0 6px}
+.bar{height:9px;background:#0a0e16;border:1px solid var(--line);border-radius:5px;overflow:hidden}.bar i{display:block;height:100%}
+#log{height:150px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+#log div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dim{color:var(--dim)}.gold{color:var(--gold)}.bad{color:#ff7a7a}.good{color:#8fe38f}
+button,input{background:#0a0e16;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:inherit;font-size:13px}
+button{cursor:pointer}button:hover{border-color:var(--gold);color:var(--gold)}
+.overlay{position:fixed;inset:0;background:#05070bd9;display:flex;align-items:center;justify-content:center;z-index:5}
+.sheet{background:var(--panel);border:1px solid var(--gold);border-radius:14px;max-width:760px;width:92%;max-height:92vh;overflow:auto;padding:26px 34px;line-height:1.65;font-size:14px}
+.sheet h1{font-size:30px;text-align:center}.sheet .art{text-align:center;color:#9fc7e8;white-space:pre;line-height:1.15;font-size:14px}
+.sheet table{width:100%;border-collapse:collapse}.sheet td{padding:2px 8px}.sheet td:first-child{color:var(--gold);white-space:nowrap;width:150px}
+.hidden{display:none!important}.chain{font-size:15px;letter-spacing:1px}
+@media(max-width:1050px){aside{display:none}#map{font-size:15px}}
+</style></head><body>
+<header><h1>WHEN THE <b>MOUNTAIN</b> CALLS</h1><div class="sub">an ASCII roguelike · nine regions · one true clue · death ends the run · seed <span id="seedTop" class="gold"></span></div></header>
+<main>
+<section id="stage"><div id="banner"></div><div id="map" aria-label="game map"></div>
+<div style="display:flex;gap:8px;justify-content:center;padding-top:8px;flex-wrap:wrap">
+<input id="seedIn" size="16" placeholder="seed (blank = daily)"><button id="newRun">▶ New run</button>
+<button id="helpBtn">? Help</button><button id="mapBtn">m Pass map</button><button id="waitBtn">. Wait</button><button id="fireBtn">f Fire</button>
+</div></section>
+<aside>
+<div class="card"><h2>ADVENTURER</h2><div id="stats"></div></div>
+<div class="card"><h2>THE PASS — NINE REGIONS</h2><div id="chain" class="chain"></div><div id="regionInfo"></div></div>
+<div class="card"><h2>QUEST &amp; THE ONE TRUE CLUE</h2><div id="quest"></div></div>
+<div class="card"><h2>GEAR CARRIED <span class="dim">(1–9 use/equip · x drop)</span></h2><div id="inv"></div></div>
+<div class="card"><h2>NEAREST THREAT</h2><div id="threat"></div></div>
+<div class="card"><h2>LOG</h2><div id="log"></div></div>
+</aside></main>
+<div id="overlay" class="overlay"></div>
+<script>
+"use strict";
+/* ============ seeded RNG (deterministic per seed) ============ */
+function hashSeed(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const DIRS=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
+const dist=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y));
+
+/* ============ catalog: regions ============ */
+const W=46,H=25;
+const REGIONS=[
+ {name:"Emberfoot Foothills",wall:"#",floor:".",wc:"#8a6a4a",fc:"#6a7d5c",haz:"thorn",dark:0,foes:["wolf","goblin","slime"],flavor:"Ash drifts over old switchbacks. The pass begins politely. It is lying."},
+ {name:"The Sunken Causeway",wall:"#",floor:".",wc:"#5a6a7a",fc:"#5a6d7d",haz:"water",dark:0,foes:["archer","slime","thief"],flavor:"A drowned road. What you carry decides whether you wade, swim, or sink."},
+ {name:"Whispering Pines",wall:"T",floor:".",wc:"#2e7d4f",fc:"#4a7052",haz:"thorn",dark:1,foes:["spider","wolf","acolyte"],flavor:"Something in the trees is counting your steps. Light helps. Light also tells."},
+ {name:"Scree of Bells",wall:"#",floor:":",wc:"#7a7f8a",fc:"#7a808c",haz:"scree",dark:0,foes:["goat","archer","bomber"],flavor:"Loose stone sings underfoot. Every loud step is an invitation."},
+ {name:"The Glass Glacier",wall:"#",floor:".",wc:"#bfe3f2",fc:"#a8c8d8",haz:"ice",dark:0,foes:["wraith","goat","spitter"],flavor:"The ice remembers every fall. Slide with intent, or do not slide at all."},
+ {name:"Cinder Galleries",wall:"#",floor:".",wc:"#6a3a2e",fc:"#6d4a3a",haz:"lava",dark:1,foes:["bomber","brute","spitter"],flavor:"Old mine galleries, still warm. Fire is a tool here, and a debt."},
+ {name:"The Howling Saddle",wall:"#",floor:".",wc:"#8a8fa8",fc:"#6d7490",haz:"scree",dark:0,foes:["shield","archer","wolf"],flavor:"Wind shoves at the saddle. A shield wall holds the narrow way."},
+ {name:"Vault of the Drowned King",wall:"#",floor:".",wc:"#4a5a8a",fc:"#4d5c7d",haz:"water",dark:2,foes:["acolyte","wraith","thief"],flavor:"A tomb that floods and empties like a lung. The dark here is old."},
+ {name:"The Summit Shrine",wall:"#",floor:".",wc:"#c9b458",fc:"#7d7460",haz:"ice",dark:1,foes:["brute","shield","acolyte"],flavor:"Nine regions up, the mountain keeps what you came for. Take it — then walk back down through everything."},
+];
+const HAZ={thorn:{ch:"%",c:"#c94f7c",name:"thorn scrub"},water:{ch:"~",c:"#3fa7d6",name:"deep water"},scree:{ch:",",c:"#a8a29a",name:"loose scree"},ice:{ch:"*",c:"#dff4ff",name:"black ice"},lava:{ch:"^",c:"#ff7a2e",name:"lava seam"}};
+
+/* ============ catalog: foes (each a different tactical problem) ============ */
+const FOES={
+ wolf:{ch:"w",c:"#c8b28a",hp:8,dmg:3,spd:1,name:"pass wolf",ai:"chaser",desc:"Fast chaser. Fights worse alone; corner it or outrun it on ice."},
+ goblin:{ch:"g",c:"#8fe38f",hp:7,dmg:2,spd:1,name:"goblin scavenger",ai:"chaser",desc:"Weak, but grabs dropped gear and runs east with it."},
+ slime:{ch:"s",c:"#7fe0c3",hp:10,dmg:2,spd:2,name:"meltwater slime",ai:"splitter",desc:"Splits into two pups when killed by a blade. Burn or freeze it whole."},
+ archer:{ch:"a",c:"#e3c878",hp:7,dmg:3,spd:1,name:"ridge archer",ai:"archer",desc:"Keeps range 4–6 and shoots. Break line of sight or close fast."},
+ thief:{ch:"t",c:"#e38fd0",hp:8,dmg:1,spd:1,name:"cutpurse",ai:"thief",desc:"Steals a carried item, then flees. Kill it to get your gear back."},
+ spider:{ch:"x",c:"#b48fe3",hp:9,dmg:4,spd:1,name:"pine ambusher",ai:"ambusher",desc:"Invisible until adjacent; first strike poisons. Lantern light reveals it early."},
+ acolyte:{ch:"A",c:"#f2e6a2",hp:9,dmg:1,spd:1,name:"shrine acolyte",ai:"healer",desc:"Heals its allies and body-blocks the way. Kill the healer first."},
+ goat:{ch:"G",c:"#e8e2d4",hp:11,dmg:4,spd:1,name:"war goat",ai:"charger",desc:"Telegraphs a charge line, then slams. Step sideways; let it hit the wall."},
+ bomber:{ch:"b",c:"#ff9a5a",hp:6,dmg:2,spd:1,name:"keg goblin",ai:"bomber",desc:"Explodes on death, hurting everyone near — including its friends."},
+ wraith:{ch:"W",c:"#a8c8ff",hp:10,dmg:4,spd:1,name:"frost wraith",ai:"wraith",desc:"Drifts through walls; chills you slow. Fire hurts it double."},
+ spitter:{ch:"S",c:"#a8e35a",hp:8,dmg:2,spd:1,name:"bile spitter",ai:"spitter",desc:"Spits poison from range 3. Antidote, cover, or a quick kill."},
+ brute:{ch:"O",c:"#ff7a7a",hp:20,dmg:6,spd:2,name:"cinder brute",ai:"brute",desc:"Slow, huge, knocks you back. Kite it across hazards; never trade blows."},
+ shield:{ch:"D",c:"#9fc7e8",hp:14,dmg:3,spd:1,name:"saddle shieldbearer",ai:"shield",desc:"Armored from the front. Flank it, cleave around it, or burn it."},
+ beast:{ch:"B",c:"#ff4d6d",hp:34,dmg:7,spd:1,name:"the Beast of the Pass",ai:"beast",desc:"It charges, summons wolves, and enrages when wounded. The clue names its weakness."},
+};
+
+/* ============ catalog: gear (every piece trades something) ============ */
+const GEAR={
+ shortsword:{ch:"/",kind:"weapon",dmg:5,wt:2,name:"shortsword",desc:"Honest blade. No tricks, no weight."},
+ spear:{ch:"/",kind:"weapon",dmg:5,wt:3,reach:2,name:"pass spear",desc:"Reach 2: strike over water and thorns without stepping in."},
+ axe:{ch:"/",kind:"weapon",dmg:6,wt:4,cleave:1,name:"felling axe",desc:"Cleaves the two tiles beside your target. Heavy."},
+ hammer:{ch:"/",kind:"weapon",dmg:5,wt:5,stun:.35,name:"scree hammer",desc:"35% stun, knocks back. Very heavy — you will feel every region."},
+ dagger:{ch:"/",kind:"weapon",dmg:4,wt:1,crit:.3,name:"cutpurse dagger",desc:"Light; 30% crits, double from stealth or behind."},
+ firebrand:{ch:"/",kind:"weapon",dmg:5,wt:2,fire:1,name:"firebrand",desc:"Burns foes, melts ice, lights 3 tiles — and everything sees you coming."},
+ frostwand:{ch:"/",kind:"weapon",dmg:2,wt:1,freeze:.4,name:"frost wand",desc:"40% freeze. Weak hits; frozen foes are free turns and safe bridges."},
+ bow:{ch:"}",kind:"weapon",dmg:4,wt:2,ranged:6,name:"ridge bow",desc:"f to shoot range 6. Arrows are finite; melee with it is poor."},
+ sling:{ch:"}",kind:"weapon",dmg:3,wt:1,ranged:5,name:"shepherd sling",desc:"f to sling stones (endless, weaker). Kite brutes with it."},
+ leather:{ch:"[",kind:"armor",arm:1,wt:2,name:"leather coat",desc:"+1 armor, light enough to swim in."},
+ mail:{ch:"[",kind:"armor",arm:2,wt:5,name:"chain mail",desc:"+2 armor. In deep water it drags you under."},
+ plate:{ch:"[",kind:"armor",arm:3,wt:8,name:"summit plate",desc:"+3 armor, a fortress you wear. Slow, loud, drowns."},
+ cloak:{ch:"[",kind:"armor",arm:0,wt:1,stealth:1,name:"pine cloak",desc:"No armor; foes notice you 2 tiles later. Ambushers hate it."},
+ shield:{ch:")",kind:"tool",wt:3,block:.35,name:"tower shield",desc:"35% block when you waited/braced last turn. Heavy."},
+ lantern:{ch:"!",kind:"tool",wt:2,light:4,name:"storm lantern",desc:"Light radius +4, reveals ambushers — and draws every eye."},
+ crampons:{ch:"!",kind:"tool",wt:1,name:"crampons",desc:"No sliding on ice. The glacier becomes a road."},
+ rope:{ch:"!",kind:"tool",wt:2,name:"climbing rope",desc:"Cross lava seams and deep water safely, once per tile, slowly."},
+ boots:{ch:"!",kind:"tool",wt:1,name:"scree boots",desc:"Silent on scree; thorns cannot bite through them."},
+ charm:{ch:"!",kind:"tool",wt:0,name:"bell charm",desc:"Wolves and goats hesitate: 30% they skip a turn near you."},
+ potion:{ch:"!",kind:"use",wt:1,heal:10,name:"red potion",desc:"Drink: +10 HP. One turn, no refunds."},
+ ration:{ch:"%",kind:"use",wt:1,heal:5,name:"trail ration",desc:"Eat: +5 HP and clears chill. Cheap, everywhere."},
+ bomb:{ch:"*",kind:"use",wt:2,name:"keg bomb",desc:"t to throw: 8 damage in a plus, breaks cracked walls. Mind the splash."},
+ smoke:{ch:"*",kind:"use",wt:1,name:"smoke pellet",desc:"Use: foes lose you for 4 turns. The retreat button."},
+ blink:{ch:"?",kind:"use",wt:0,name:"blink scroll",desc:"Use: teleport 5 tiles toward the nearest gate. Panic, priced fairly."},
+ antidote:{ch:"!",kind:"use",wt:0,name:"antidote vial",desc:"Use: cures poison and burn."},
+ arrows:{ch:"|",kind:"use",wt:1,name:"bundle of arrows",desc:"Use: +8 arrows for a bow."},
+ elixir:{ch:"!",kind:"use",wt:1,name:"summit elixir",desc:"Drink: full heal, +2 max HP. There is one. Spend it like it matters."},
+};
+const QUESTS=[
+ {id:"relic",title:"Recover the Relic",obj:"the Sun Relic",verb:"Take the Sun Relic from the Summit Shrine and carry it back west, out of the pass."},
+ {id:"curse",title:"Break the Curse",obj:"the Curse Stone",verb:"Shatter the Curse Stone at the Summit Shrine, then escape west while the curse rides you."},
+ {id:"beast",title:"Drive Out the Beast",obj:"the Beast of the Pass",verb:"Kill the Beast of the Pass at the Summit Shrine, then walk back down alive."},
+];
+/* ============ world generation ============ */
+let G=null;
+function newGame(seedStr){
+ const seed=seedStr||("daily-"+new Date().toISOString().slice(0,10));
+ const rng=mulberry(hashSeed(seed));
+ const quest=QUESTS[Math.floor(rng()*3)];
+ const clueRegion=1+Math.floor(rng()*3);            // clue stone in regions 2–4
+ const cacheRegion=3+Math.floor(rng()*4);           // gear cache the clue names
+ const weakness=["fire","frost","a heavy hammer","a spear from reach"][Math.floor(rng()*4)];
+ const g={seed,rng,quest,clueRegion,cacheRegion,weakness,turn:0,region:0,phase:"out",over:false,won:false,
+  clueFound:false,objectiveDone:false,transformed:false,kills:0,log:[],regions:[],smoke:0,braced:false,
+  player:{x:2,y:12,hp:26,maxhp:26,arrows:6,gold:0,weapon:"shortsword",armor:"leather",inv:["potion","ration","bomb"],fx:{}}};
+ for(let i=0;i<9;i++)g.regions.push(genRegion(g,i));
+ g.player.x=1;g.player.y=g.regions[0].westY;g.player.px=1;g.player.py=g.player.y;
+ G=g;
+ log(`The mountain calls. Quest: ${quest.title}. Seed ${seed}.`);
+ log(REGIONS[0].flavor);
+ log("Cross east through nine regions. One true clue waits on the way. Death ends the run. (?) help");
+ return g;
+}
+function genRegion(g,idx){
+ const rng=mulberry(hashSeed(g.seed+"#region"+idx));
+ const R=REGIONS[idx],tiles=[],seen=[];
+ for(let y=0;y<H;y++){tiles.push([]);seen.push(new Array(W).fill(false));
+  for(let x=0;x<W;x++)tiles[y].push(x===0||y===0||x===W-1||y===H-1?"#":(rng()<.25?"#":"."));}
+ // cellular smoothing -> caverns with chokepoints
+ for(let pass=0;pass<3;pass++){const t=tiles.map(r=>r.slice());
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){let n=0;for(const[dx,dy]of DIRS)if(tiles[y+dy][x+dx]==="#")n++;
+   t[y][x]=(tiles[y][x]==="#"?n>=3:n>=5)?"#":".";}
+  for(let y=0;y<H;y++)tiles[y]=t[y];}
+ // carve a winding guaranteed path west gate -> east gate
+ let y=4+Math.floor(rng()*(H-8));const westY=y;
+ for(let x=1;x<W-1;x++){for(let dy=-1;dy<=1;dy++)tiles[clamp(y+dy,1,H-2)][x]=".";
+  if(rng()<.45)y=clamp(y+(rng()<.5?-1:1),2,H-3);}
+ const eastY=y;
+ // hazard clusters off the path spine (choices, not walls)
+ const hazTiles=[];
+ for(let c=0;c<5+idx;c++){let hx=3+Math.floor(rng()*(W-6)),hy=2+Math.floor(rng()*(H-4));
+  for(let s=0;s<4+Math.floor(rng()*7);s++){if(tiles[hy]&&tiles[hy][hx]==="."){tiles[hy][hx]="H";hazTiles.push([hx,hy]);}
+   hx=clamp(hx+Math.floor(rng()*3)-1,1,W-2);hy=clamp(hy+Math.floor(rng()*3)-1,1,H-2);}}
+ // a cracked wall hiding a cache alcove in some regions
+ const items=[],foes=[];
+ const free=()=>{for(let t=0;t<200;t++){const x=3+Math.floor(rng()*(W-6)),yy=2+Math.floor(rng()*(H-4));
+   if(tiles[yy][x]==="."&&!foes.some(f=>f.x===x&&f.y===yy))return{x,y:yy};}return{x:5,y:5};};
+ const gearPool=Object.keys(GEAR).filter(k=>!["elixir"].includes(k));
+ const nGear=idx===g.cacheRegion?4:2;
+ for(let i=0;i<nGear;i++){const p=free();items.push({x:p.x,y:p.y,id:gearPool[Math.floor(rng()*gearPool.length)]});}
+ if(idx===7){const p=free();items.push({x:p.x,y:p.y,id:"elixir"});}
+ const nFoes=3+Math.floor(idx*.55);
+ for(let i=0;i<nFoes;i++){const p=free();let type=R.foes[Math.floor(rng()*R.foes.length)];
+  // caps so a region is a set of distinct problems, not a wall of healers/brutes
+  if(type==="acolyte"&&foes.some(f=>f.type==="acolyte"))type=R.foes[0];
+  if(type==="brute"&&foes.filter(f=>f.type==="brute").length>=2)type="shield";
+  foes.push(mkFoe(type,p.x,p.y,rng));}
+ if(idx===8){ // summit: objective + guards
+  if(g.quest.id==="beast")foes.push(mkFoe("beast",W-6,Math.floor(H/2),rng));
+ }
+ // cracked walls hiding caches — a keg bomb is a key you can also throw at a brute
+ for(let i=0;i<2;i++){for(let t=0;t<80;t++){const x=4+Math.floor(rng()*(W-8)),yy=2+Math.floor(rng()*(H-4));
+   if(tiles[yy][x]==="#"&&DIRS.slice(0,4).some(([dx,dy])=>tiles[yy+dy][x+dx]===".")){
+    tiles[yy][x]="C";items.push({x,y:yy,id:["bomb","potion","elixir","smoke","blink"][Math.floor(rng()*5)]});break;}}}
+ const shrine=idx===g.clueRegion?free():null;
+ const objective=idx===8&&g.quest.id!=="beast"?{x:W-5,y:Math.floor(H/2)}:null;
+ if(objective)for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)tiles[objective.y+dy][objective.x+dx]=".";
+ return{idx,tiles,seen,items,foes,westY,eastY,shrine,objective,visited:idx===0};
+}
+function mkFoe(type,x,y,rng){const d=FOES[type];return{type,x,y,hp:d.hp,maxhp:d.hp,awake:false,fx:{},stolen:null,tele:null,cool:0};}
+const cur=()=>G.regions[G.region];
+const tileAt=(r,x,y)=>(x<0||y<0||x>=W||y>=H)?"#":r.tiles[y][x];
+const solid=(r,x,y)=>tileAt(r,x,y)==="#"||tileAt(r,x,y)==="C";
+const foeAt=(r,x,y)=>r.foes.find(f=>f.x===x&&f.y===y&&f.hp>0);
+function log(m,cls){G.log.push({m,cls:cls||""});if(G.log.length>60)G.log.shift();}
+function weight(){const p=G.player;let w=GEAR[p.weapon].wt+GEAR[p.armor].wt;
+ for(const id of p.inv)w+=GEAR[id].wt;return w;}
+const CAP=16;
+function has(id){const p=G.player;return p.weapon===id||p.armor===id||p.inv.includes(id);}
+function lightRadius(){let r=9-REGIONS[G.region].dark*2;if(has("lantern"))r+=3;if(G.player.weapon==="firebrand")r+=2;return Math.max(4,r);}
+function los(r,x0,y0,x1,y1){let dx=Math.abs(x1-x0),dy=Math.abs(y1-y0),sx=x0<x1?1:-1,sy=y0<y1?1:-1,e=dx-dy;
+ while(!(x0===x1&&y0===y1)){const e2=2*e;if(e2>-dy){e-=dy;x0+=sx}if(e2<dx){e+=dx;y0+=sy}
+  if(!(x0===x1&&y0===y1)&&solid(r,x0,y0))return false;}return true;}
+/* ============ combat & effects ============ */
+function hurtPlayer(dmg,src){const p=G.player;let d=Math.max(0,dmg-(GEAR[p.armor].arm||0));
+ if(has("shield")&&G.braced&&G.rng()<GEAR.shield.block){log(`Your tower shield eats the ${src}.`,"good");return;}
+ p.hp-=d;log(`The ${src} hits you for ${d}.`,"bad");
+ if(p.hp<=0){p.hp=0;endRun(false,`Slain by the ${src} in ${REGIONS[G.region].name}, turn ${G.turn}. The mountain keeps another.`);}}
+function hurtFoe(f,dmg,how){const r=cur();let d=dmg;
+ if(f.type==="shield"&&how==="melee"&&f.facing!==undefined){/* frontal armor handled by caller flag */}
+ if(f.type==="wraith"&&how==="fire")d*=2;
+ f.hp-=d;f.awake=true;
+ if(f.hp<=0)killFoe(f,how);else log(`You hit the ${FOES[f.type].name} for ${d} (${f.hp}/${f.maxhp}).`);
+ return d;}
+function killFoe(f,how){const r=cur();G.kills++;log(`The ${FOES[f.type].name} dies.`,"good");
+ if(f.stolen){r.items.push({x:f.x,y:f.y,id:f.stolen});log(`It drops your ${GEAR[f.stolen].name}.`,"good");}
+ if(f.type==="slime"&&how==="melee"&&!f.gen){for(let i=0;i<2;i++){const p=freeNear(r,f.x,f.y);if(p){const pup=mkFoe("slime",p.x,p.y,G.rng);pup.hp=pup.maxhp=4;pup.awake=true;pup.gen=1;r.foes.push(pup);}}
+  log("It splits into two pups! Burn or freeze the next one whole.","bad");}
+ if(f.type==="bomber")explode(f.x,f.y,5,"keg");
+ if(G.rng()<.35)r.items.push({x:f.x,y:f.y,id:["ration","potion","arrows","antidote","smoke"][Math.floor(G.rng()*5)]});
+ if(f.type==="beast"&&G.quest.id==="beast")completeObjective();
+ r.foes=r.foes.filter(o=>o!==f);}
+function freeNear(r,x,y){for(const[dx,dy]of DIRS){const nx=x+dx,ny=y+dy;
+ if(!solid(r,nx,ny)&&!foeAt(r,nx,ny)&&!(G.player.x===nx&&G.player.y===ny))return{x:nx,y:ny};}return null;}
+function explode(x,y,dmg,src){const r=cur();log("BOOM — the keg goes up!","bad");
+ for(const[dx,dy]of[[0,0],...DIRS.slice(0,4)]){const nx=x+dx,ny=y+dy;
+  if(tileAt(r,nx,ny)==="C"){r.tiles[ny][nx]=".";log("A cracked wall blows open — a cache!","good");}
+  const f=foeAt(r,nx,ny);if(f&&!(dx===0&&dy===0&&src==="keg"))hurtFoe(f,dmg,"blast");
+  if(G.player.x===nx&&G.player.y===ny)hurtPlayer(dmg,src+" blast");}}
+function completeObjective(){if(G.objectiveDone)return;G.objectiveDone=true;G.phase="return";
+ log(`★ ${G.quest.title} — done. Now walk back west, out of the pass.`,"gold");
+ log("The mountain notices. Behind you, the pass begins to change…","bad");
+ transformPass();}
+function transformPass(){ // the way back is not the way you came
+ G.transformed=true;
+ for(const r of G.regions){const rng=mulberry(hashSeed(G.seed+"#return"+r.idx));
+  // avalanche: new rockfalls, then re-carve a guaranteed spine
+  for(let i=0;i<26;i++){const x=2+Math.floor(rng()*(W-4)),y=2+Math.floor(rng()*(H-4));
+   if(r.tiles[y][x]==="."&&!(r.idx===G.region&&Math.abs(x-G.player.x)<3&&Math.abs(y-G.player.y)<3))r.tiles[y][x]="#";}
+  let y=r.westY;for(let x=1;x<W-1;x++){for(let dy=-1;dy<=1;dy++)if(r.tiles[clamp(y+dy,1,H-2)][x]==="#")r.tiles[clamp(y+dy,1,H-2)][x]=".";
+   if(rng()<.4)y=clamp(y+(rng()<.5?-1:1),2,H-3);}
+  for(let yy=Math.min(y,r.eastY);yy<=Math.max(y,r.eastY);yy++)if(r.tiles[yy][W-2]==="#")r.tiles[yy][W-2]=".";
+  // weather turns: hazards spread (snow/ice/flood by region)
+  for(let i=0;i<18;i++){const x=2+Math.floor(rng()*(W-4)),yy=2+Math.floor(rng()*(H-4));
+   if(r.tiles[yy][x]===".")r.tiles[yy][x]="H";}
+  // fresh hunters on the return leg
+  const pool=REGIONS[r.idx].foes.concat(["wolf","archer"]);
+  for(let i=0;i<2+Math.floor(r.idx/3);i++){const p=freeNear(r,10+Math.floor(rng()*24),4+Math.floor(rng()*16));
+   if(p)r.foes.push(mkFoe(pool[Math.floor(rng()*pool.length)],p.x,p.y,rng));}
+  r.seen=r.seen.map(row=>row.map(()=>false)); // the pass must be re-read
+ }
+ if(G.quest.id==="curse"){G.player.fx.cursed=999;log("The curse rides you west: -1 HP every 12 turns until you leave the pass.","bad");}}
+function endRun(won,msg){G.over=true;G.won=won;G.endMsg=msg;render();showEnd();}
+
+/* ============ player turn ============ */
+function playerAttack(f,dx,dy){const p=G.player,w=GEAR[p.weapon];
+ let dmg=w.dmg+Math.floor(G.rng()*3)-1;
+ if(w.crit&&G.rng()<w.crit){dmg*=2;log("Critical!","gold");}
+ if(f.type==="shield"){ // frontal armor: attacking into its facing is blunted
+  const facingDot=(f.fx.faceX||0)*-dx+(f.fx.faceY||0)*-dy;
+  if(facingDot>0){dmg=Math.max(1,dmg-2);log("Your blow rings off its shield — flank it!","bad");}}
+ if(G.weakness==="fire"&&f.type==="beast"&&w.fire)dmg+=4;
+ if(G.weakness==="frost"&&f.type==="beast"&&w.freeze)dmg+=4;
+ hurtFoe(f,Math.max(1,dmg),w.fire?"fire":"melee");
+ if(w.cleave){for(const[ox,oy]of[[dy,dx],[-dy,-dx]]){const o=foeAt(cur(),f.x+ox,f.y+oy);
+   if(o){log("Your axe cleaves through to the next foe.");hurtFoe(o,Math.max(1,dmg-2),"melee");}}}
+ if(w.fire&&f.hp>0)f.fx.burn=3;
+ if(w.freeze&&f.hp>0&&G.rng()<w.freeze){f.fx.frozen=2;log(`The ${FOES[f.type].name} freezes solid.`,"good");}
+ if(w.stun&&f.hp>0&&G.rng()<w.stun){f.fx.stun=1;log(`The ${FOES[f.type].name} reels, stunned.`,"good");}
+ if(w===GEAR.hammer&&f.hp>0){const nx=f.x+dx,ny=f.y+dy;
+  if(!solid(cur(),nx,ny)&&!foeAt(cur(),nx,ny)){f.x=nx;f.y=ny;log("Knocked back!");}}}
+function tryMove(dx,dy){if(G.over)return;const p=G.player,r=cur();
+ const nx=p.x+dx,ny=p.y+dy;
+ // gates: only at the gate rows, drawn < and >
+ if(nx<=0){if(ny!==r.westY){log("Solid mountain. The west gate is the golden <.");return;}
+  if(G.region===0){if(G.objectiveDone)endRun(true,`You walk out of the pass into morning. ${G.quest.title}: complete in ${G.turn} turns, ${G.kills} kills, seed ${G.seed}.`);
+   else log("West is home — but the quest is east. The mountain is still calling.","bad");return;}
+  G.region--;enterRegion(W-2);return;}
+ if(nx>=W-1){if(ny!==r.eastY){log("Solid mountain. The east gate is the golden >.");return;}
+  if(G.region===8){log("The summit ends in sky. The way on is back.");return;}
+  G.region++;enterRegion(1);return;}
+ const f=foeAt(r,nx,ny);
+ if(f){if(!f.awake&&f.type==="spider")f.awake=true;playerAttack(f,dx,dy);endTurn();return;}
+ // spear reach: foe two tiles away, tile between is hazard/empty
+ const w=GEAR[p.weapon];
+ if(w.reach){const f2=foeAt(r,p.x+dx*2,p.y+dy*2);
+  if(f2&&!solid(r,nx,ny)){log("Your spear strikes at reach, over the bad ground.");playerAttack(f2,dx,dy);endTurn();return;}}
+ if(solid(r,nx,ny)){if(tileAt(r,nx,ny)==="C")log("A cracked wall. A keg bomb would open it.");return;}
+ p.x=nx;p.y=ny;G.braced=false;
+ stepTerrain();endTurn();}
+function enterRegion(x){const r=cur();r.visited=true;G.player.x=x;G.player.y=x===1?r.westY:r.eastY;
+ log(`— ${G.region+1}/9 ${REGIONS[G.region].name} —`,"gold");log(REGIONS[G.region].flavor);
+ if(G.transformed)log("Changed since you passed: rockfall, new weather, fresh hunters.","bad");
+ endTurn();}
+function stepTerrain(){const p=G.player,r=cur(),t=tileAt(r,p.x,p.y);
+ if(t!=="H")return;const hz=REGIONS[G.region].haz;
+ if(hz==="thorn"&&!has("boots")){p.hp-=1;log("Thorns rake you (-1). Boots or a spear would spare this.","bad");}
+ if(hz==="water"){if(GEAR[p.armor].wt>=5){p.hp-=3;log("Your armor drags you under (-3)! Shed weight or find the shallows.","bad");}
+  else if(has("rope"))log("You cross hand-over-hand on your rope.");
+  else log("You wade, slow and loud. Everything hears splashing.");wakeAll(6);}
+ if(hz==="lava"){if(has("rope"))log("You pick across the lava seam on your rope, sweating.");
+  else{p.hp-=4;log("Lava seam! (-4) A rope, a blink, or another route.","bad");}}
+ if(hz==="scree"&&!has("boots")){log("Scree sings underfoot — foes stir.");wakeAll(7);}
+ if(hz==="ice"&&!has("crampons")){ // slide until friction
+  let slid=0;const dx=Math.sign(p.x-(p.px??p.x)),dy=Math.sign(p.y-(p.py??p.y));
+  while(slid<3){const nx=p.x+dx,ny=p.y+dy;
+   if(solid(r,nx,ny)||foeAt(r,nx,ny)){if(slid)log("You slam to a stop against the ice's edge.");break;}
+   p.x=nx;p.y=ny;slid++;if(tileAt(r,p.x,p.y)!=="H")break;}
+  if(slid)log(`Black ice — you slide ${slid} tile${slid>1?"s":""}! Crampons end this.`,"bad");}
+ if(p.hp<=0)endRun(false,`The ${HAZ[hz].name} of ${REGIONS[G.region].name} claims you, turn ${G.turn}.`);}
+function wakeAll(rad){for(const f of cur().foes)if(dist(f,G.player)<=rad)f.awake=true;}
+function waitTurn(){if(G.over)return;G.braced=true;log("You brace and wait, watching.");endTurn();}
+function fireRanged(){if(G.over)return;const p=G.player,w=GEAR[p.weapon];
+ if(!w.ranged){log("Your weapon has no reach — equip a bow or sling (1–9), or close in.");return;}
+ if(p.weapon==="bow"&&p.arrows<=0){log("No arrows. A sling never runs dry; bundles lie in the pass.");return;}
+ const foes=cur().foes.filter(f=>f.hp>0&&dist(f,p)<=w.ranged&&los(cur(),p.x,p.y,f.x,f.y))
+  .sort((a,b)=>dist(a,p)-dist(b,p));
+ if(!foes.length){log("No foe in sight within range.");return;}
+ if(p.weapon==="bow")p.arrows--;
+ const f=foes[0];log(`You loose at the ${FOES[f.type].name}.`);
+ hurtFoe(f,Math.max(1,w.dmg+Math.floor(G.rng()*3)-1),"ranged");endTurn();}
+function throwBomb(){if(G.over)return;const p=G.player,i=p.inv.indexOf("bomb");
+ if(i<0){log("No keg bomb carried. (t)");return;}
+ const foes=cur().foes.filter(f=>f.hp>0&&dist(f,p)<=5&&los(cur(),p.x,p.y,f.x,f.y)).sort((a,b)=>dist(a,p)-dist(b,p));
+ const tx=foes.length?foes[0].x:p.x+3,ty=foes.length?foes[0].y:p.y;
+ p.inv.splice(i,1);log("You hurl the keg bomb…");explode(tx,ty,8,"your keg");endTurn();}
+function useItem(i){if(G.over)return;const p=G.player,id=p.inv[i];if(!id)return;const d=GEAR[id];
+ if(d.kind==="weapon"){const old=p.weapon;p.weapon=id;p.inv[i]=old;log(`You wield the ${d.name}. ${d.desc}`);}
+ else if(d.kind==="armor"){const old=p.armor;p.armor=id;p.inv[i]=old;log(`You wear the ${d.name}. ${d.desc}`);}
+ else if(id==="potion"||id==="ration"||id==="elixir"){p.inv.splice(i,1);
+  if(id==="elixir"){p.maxhp+=2;p.hp=p.maxhp;log("The summit elixir: wounds close, breath deepens. (+2 max HP)","good");}
+  else{p.hp=Math.min(p.maxhp,p.hp+d.heal);if(id==="ration")delete p.fx.chill;log(`You use the ${d.name} (+${d.heal} HP).`,"good");}}
+ else if(id==="antidote"){p.inv.splice(i,1);delete p.fx.poison;delete p.fx.burn;log("Antidote: the burning stops.","good");}
+ else if(id==="smoke"){p.inv.splice(i,1);G.smoke=4;log("Smoke! Foes lose your trail for 4 turns — move!","good");}
+ else if(id==="blink"){p.inv.splice(i,1);const dir=G.objectiveDone?-1:1;
+  for(let s=5;s>0;s--){const nx=p.x+dir*s;if(nx>0&&nx<W-1&&!solid(cur(),nx,p.y)&&!foeAt(cur(),nx,p.y)){p.x=nx;break;}}
+  log("The scroll tears the world sideways. You are elsewhere.","good");}
+ else if(id==="arrows"){p.inv.splice(i,1);p.arrows+=8;log("+8 arrows.");}
+ else if(id==="bomb"){throwBomb();return;}
+ else{log(`${d.name}: ${d.desc} (it works by being carried)`);return;}
+ endTurn();}
+function pickup(){const p=G.player,r=cur();const i=r.items.findIndex(it=>it.x===p.x&&it.y===p.y);
+ if(i<0){log("Nothing here to take.");return;}
+ const id=r.items[i].id;
+ if(weight()+GEAR[id].wt>CAP){log(`Too heavy (${weight()}/${CAP}). Drop something (d) — gear choices are the game.`,"bad");return;}
+ r.items.splice(i,1);p.inv.push(id);log(`Took the ${GEAR[id].name}. ${GEAR[id].desc}`,"good");endTurn();}
+function dropItem(){const p=G.player;if(!p.inv.length){log("Nothing carried to drop.");return;}
+ const id=p.inv.pop();cur().items.push({x:p.x,y:p.y,id});log(`Dropped the ${GEAR[id].name}. (goblins may steal it)`);endTurn();}
+function interact(){const p=G.player,r=cur();
+ if(r.shrine&&dist(p,r.shrine)<=1&&!G.clueFound){G.clueFound=true;
+  log(`✦ THE ONE TRUE CLUE: "What waits at the summit fears ${G.weakness}. A cache of gear lies in ${REGIONS[G.cacheRegion].name} — and the pass you return through will not be the pass you crossed."`,"gold");
+  endTurn();return;}
+ if(r.objective&&dist(p,r.objective)<=1&&!G.objectiveDone){
+  if(G.quest.id==="relic"){log("You lift the Sun Relic. It is warm, and heavier than gold.","gold");completeObjective();}
+  else if(G.quest.id==="curse"){log("You shatter the Curse Stone. Something cold climbs your spine.","gold");completeObjective();}
+  endTurn();return;}
+ log("Nothing to interact with here. (e at shrines and the objective)");}
+/* ============ foe AI: every type asks a different question ============ */
+function stepToward(f,tx,ty,ghost){const r=cur();
+ const opts=DIRS.map(([dx,dy])=>({x:f.x+dx,y:f.y+dy,dx,dy}))
+  .filter(o=>o.x>0&&o.y>0&&o.x<W-1&&o.y<H-1&&(ghost||!solid(r,o.x,o.y))&&!foeAt(r,o.x,o.y)
+   &&!(G.player.x===o.x&&G.player.y===o.y))
+  .sort((a,b)=>(Math.max(Math.abs(a.x-tx),Math.abs(a.y-ty)))-(Math.max(Math.abs(b.x-tx),Math.abs(b.y-ty))));
+ if(opts.length){f.fx.faceX=opts[0].dx;f.fx.faceY=opts[0].dy;f.x=opts[0].x;f.y=opts[0].y;return true;}return false;}
+function foeStrike(f){const d=FOES[f.type];hurtPlayer(d.dmg+Math.floor(G.rng()*2),d.name);
+ if(f.type==="spider"&&G.rng()<.6){G.player.fx.poison=4;log("Venom! Poisoned (-1 HP/turn, 4 turns). Antidote cures it.","bad");}
+ if(f.type==="wraith"){G.player.fx.chill=3;log("Its touch chills you — you move at half speed.","bad");}
+ if(f.type==="brute"||f.type==="beast"){const dx=Math.sign(G.player.x-f.x),dy=Math.sign(G.player.y-f.y);
+  const nx=G.player.x+dx,ny=G.player.y+dy;
+  if(!solid(cur(),nx,ny)&&!foeAt(cur(),nx,ny)){G.player.x=nx;G.player.y=ny;log("Knocked back across the stone!","bad");stepTerrain();}}
+ if(f.type==="thief"&&!f.stolen&&G.player.inv.length){const i=Math.floor(G.rng()*G.player.inv.length);
+  f.stolen=G.player.inv.splice(i,1)[0];log(`The cutpurse snatches your ${GEAR[f.stolen].name} and runs!`,"bad");}}
+function foeTurn(f){const p=G.player,r=cur(),d=FOES[f.type],dd=dist(f,p);
+ if(f.fx.burn>0){f.fx.burn--;f.hp-=2;log(`The ${d.name} burns (-2).`);if(f.hp<=0){killFoe(f,"fire");return;}}
+ if(f.fx.frozen>0){f.fx.frozen--;return;}
+ if(f.fx.stun>0){f.fx.stun--;return;}
+ const notice=(has("lantern")||p.weapon==="firebrand"?8:6)-(has("cloak")?2:0);
+ if(!f.awake){if(dd<=notice&&(los(r,f.x,f.y,p.x,p.y)||dd<=2)&&G.smoke<=0)f.awake=true;else return;}
+ if(G.smoke>0&&dd>1)return; // lost in smoke
+ if(has("charm")&&(f.type==="wolf"||f.type==="goat")&&G.rng()<.3)return;
+ if(d.spd===2&&G.turn%2===0&&dd>1)return; // slow foes
+ switch(d.ai){
+  case "healer":{if(f.cool>0)f.cool--;
+    const hurt=r.foes.filter(o=>o!==f&&o.hp>0&&o.hp<o.maxhp&&dist(o,f)<=4)
+     .sort((a,b)=>a.hp-b.hp)[0];
+    if(hurt&&f.cool<=0){f.cool=2;hurt.hp=Math.min(hurt.maxhp,hurt.hp+4);log(`The acolyte mends the ${FOES[hurt.type].name} (+4). Kill the healer first.`,"bad");return;}
+    if(dd===1)foeStrike(f);else stepToward(f,p.x,p.y);break;}
+  case "archer":{if(dd<4)stepToward(f,f.x+(f.x-p.x),f.y+(f.y-p.y));
+    else if(dd<=6&&los(r,f.x,f.y,p.x,p.y)){log("An arrow whistles in!");hurtPlayer(d.dmg,"ridge archer");}
+    else stepToward(f,p.x,p.y);break;}
+  case "spitter":{if(dd<=3&&los(r,f.x,f.y,p.x,p.y)){hurtPlayer(d.dmg,"bile spit");
+     if(G.rng()<.5){p.fx.poison=3;log("Poisoned by bile!","bad");}}
+    else stepToward(f,p.x,p.y);break;}
+  case "thief":{if(f.stolen){stepToward(f,W-2,f.y);if(f.x>=W-3){log("The cutpurse escapes east with your gear!","bad");r.foes=r.foes.filter(o=>o!==f);}}
+    else if(dd===1)foeStrike(f);else stepToward(f,p.x,p.y);break;}
+  case "charger":{if(f.tele){const t=f.tele;f.tele=null;
+     for(let s=1;s<=4;s++){const nx=f.x+t[0]*s,ny=f.y+t[1]*s;
+      if(solid(r,nx,ny)){f.hp-=4;log("The war goat slams into rock (-4). Sidestepping works.","good");
+       if(f.hp<=0)killFoe(f,"wall");f.x=nx-t[0];f.y=ny-t[1];return;}
+      if(p.x===nx&&p.y===ny){f.x=nx-t[0];f.y=ny-t[1];hurtPlayer(6,"goat charge");return;}
+      f.x=nx;f.y=ny;}return;}
+    if(dd>=2&&dd<=5&&(f.x===p.x||f.y===p.y)){f.tele=[Math.sign(p.x-f.x),Math.sign(p.y-f.y)];
+     log("The war goat paws the ground — a charge is coming down its line! Step aside.","bad");return;}
+    if(dd===1)foeStrike(f);else stepToward(f,p.x,p.y);break;}
+  case "beast":{if(f.hp<f.maxhp/2&&!f.enraged){f.enraged=true;log("The Beast enrages — faster, meaner!","bad");
+     for(let i=0;i<2;i++){const q=freeNear(r,f.x,f.y);if(q){const w=mkFoe("wolf",q.x,q.y,G.rng);w.awake=true;r.foes.push(w);}}
+     log("It howls two wolves to its side.","bad");}
+    if(dd===1)foeStrike(f);else{stepToward(f,p.x,p.y);if(f.enraged&&dist(f,p)>1)stepToward(f,p.x,p.y);}break;}
+  case "wraith":{if(dd===1)foeStrike(f);else stepToward(f,p.x,p.y,true);break;}
+  default:{ // chaser, splitter, brute, shield, bomber, ambusher
+    if(dd===1)foeStrike(f);else stepToward(f,p.x,p.y);}}
+ // hazards bite foes too — terrain is a weapon
+ if(tileAt(r,f.x,f.y)==="H"){const hz=REGIONS[G.region].haz;
+  if(hz==="lava"||hz==="thorn"){f.hp-=2;if(f.hp<=0)killFoe(f,"terrain");}}}
+function endTurn(){if(G.over){render();return;}G.turn++;
+ const p=G.player;p.px=p.x;p.py=p.y;
+ if(G.smoke>0)G.smoke--;
+ if(p.fx.poison>0){p.fx.poison--;p.hp-=1;log("Poison burns (-1).","bad");}
+ if(p.fx.burn>0){p.fx.burn--;p.hp-=1;log("You smolder (-1).","bad");}
+ if(p.fx.chill>0)p.fx.chill--;
+ if(p.fx.cursed&&G.turn%12===0){p.hp-=1;log("The curse gnaws (-1). Get out of the pass.","bad");}
+ if(p.hp<=0){endRun(false,`You fall in ${REGIONS[G.region].name}, turn ${G.turn}. Death ends the run.`);return;}
+ if(p.fx.chill>0&&G.turn%2===0){/* chilled: foes get a free beat */}
+ for(const f of[...cur().foes]){if(G.over)break;if(f.hp>0)foeTurn(f);}
+ // goblin scavengers steal floor gear
+ for(const f of cur().foes)if(f.type==="goblin"&&f.awake){const i=cur().items.findIndex(it=>it.x===f.x&&it.y===f.y);
+  if(i>=0&&!f.stolen){f.stolen=cur().items.splice(i,1)[0].id;log(`A goblin grabs the ${GEAR[f.stolen].name} off the ground!`,"bad");}}
+ render();}
+/* ============ rendering ============ */
+const $=id=>document.getElementById(id);
+const esc=s=>s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+function render(){if(!G)return;const p=G.player,r=cur(),R=REGIONS[G.region],rad=lightRadius();
+ let html="";
+ for(let y=0;y<H;y++){for(let x=0;x<W;x++){
+  const dd=Math.max(Math.abs(x-p.x),Math.abs(y-p.y));
+  const vis=dd<=rad&&los(r,p.x,p.y,x,y);
+  if(vis)r.seen[y][x]=true;
+  if(!r.seen[y][x]){html+='<span style="color:#11151f"> </span>';continue;}
+  let ch,c;
+  const t=tileAt(r,x,y);
+  if(t==="#"){ch=R.wall;c=R.wc;}else if(t==="C"){ch="▓";c="#a88a5a";}
+  else if(t==="H"){ch=HAZ[R.haz].ch;c=HAZ[R.haz].c;}else{ch=R.floor;c=R.fc;}
+  if(x===0&&y===r.westY){ch="<";c="#facf1a";}
+  if(x===W-1&&y===r.eastY){ch=">";c="#facf1a";}
+  if(r.shrine&&x===r.shrine.x&&y===r.shrine.y){ch="†";c="#facf1a";}
+  if(r.objective&&x===r.objective.x&&y===r.objective.y&&!G.objectiveDone){ch=G.quest.id==="relic"?"☀":"◆";c="#facf1a";}
+  const it=r.items.find(i=>i.x===x&&i.y===y);
+  if(it&&vis&&t!=="C"){ch=GEAR[it.id].ch;c="#8fe38f";}
+  const f=foeAt(r,x,y);
+  if(f&&vis){const hidden=f.type==="spider"&&!f.awake&&dd>2&&!has("lantern");
+   if(!hidden){ch=FOES[f.type].ch;c=FOES[f.type].c;if(f.fx.frozen>0)c="#dff4ff";}}
+  // goat charge telegraph: the danger line is drawn, stepping off it is the tactic
+  for(const gf of r.foes)if(gf.tele&&vis){for(let s=1;s<=4;s++)
+   if(x===gf.x+gf.tele[0]*s&&y===gf.y+gf.tele[1]*s&&!(x===p.x&&y===p.y)){ch="!";c="#ff4d6d";}}
+  if(x===p.x&&y===p.y){ch="@";c="#ffffff";}
+  const dim=vis?"":"opacity:.45;";
+  let bg=(x===p.x&&y===p.y)?"background:#3a4a6a;border-radius:3px;":"";
+  if(!bg&&t==="#")bg="background:#1a2236;";
+  if(!bg&&t==="H")bg="background:#241a26;";
+  html+=`<span style="color:${c};${dim}${bg}">${ch}</span>`;}
+  html+="\n";}
+ $("map").innerHTML=html;
+ $("seedTop").textContent=G.seed;
+ $("banner").textContent=`${G.region+1}/9 · ${R.name}${G.transformed?" · the return leg":""} · turn ${G.turn}`;
+ const hpPct=clamp(p.hp/p.maxhp*100,0,100);
+ const fx=Object.keys(p.fx).filter(k=>p.fx[k]>0).join(", ")||"—";
+ $("stats").innerHTML=`HP <b>${p.hp}/${p.maxhp}</b> · arrows ${p.arrows} · kills ${G.kills}<br>
+  <div class="bar"><i style="width:${hpPct}%;background:${hpPct>35?"#8fe38f":"#ff7a7a"}"></i></div>
+  wielding <span class="gold">${GEAR[p.weapon].name}</span> · wearing <span class="gold">${GEAR[p.armor].name}</span><br>
+  load <b class="${weight()>CAP-3?"bad":""}">${weight()}/${CAP}</b> ${weight()>11?"<span class='bad'>(heavy: water &amp; scree punish you)</span>":""} · effects: ${fx}${G.smoke>0?" · smoke "+G.smoke:""}`;
+ $("chain").innerHTML=REGIONS.map((rr,i)=>{
+  const mark=i===G.region?"@":(G.regions[i].visited?"●":"○");
+  const col=i===G.region?"#fff":(G.regions[i].visited?"#8fe38f":"#55617a");
+  return `<span style="color:${col}" title="${rr.name}">${mark}</span>`;}).join('<span class="dim">─</span>')
+  +(G.objectiveDone?' <span class="gold">← go home west</span>':' <span class="dim">→ summit east</span>');
+ $("regionInfo").innerHTML=`<b>${R.name}</b> <span class="dim">hazard: ${HAZ[R.haz].name} ${HAZ[R.haz].ch}</span><br><span class="dim">${R.flavor}</span>`;
+ $("quest").innerHTML=`<b class="gold">${G.quest.title}</b> — ${G.objectiveDone?"<span class='good'>done; escape west</span>":esc(G.quest.verb)}<br>`+
+  (G.clueFound?`<span class="gold">✦ Clue:</span> the summit fears <b>${G.weakness}</b>; gear cache in <b>${REGIONS[G.cacheRegion].name}</b>; the return pass will differ.`
+   :`<span class="dim">The one true clue waits at a † shrine in regions 2–4. It never lies.</span>`);
+ $("inv").innerHTML=p.inv.length?p.inv.map((id,i)=>`${i+1} <span style="color:#8fe38f">${GEAR[id].ch}</span> ${GEAR[id].name} <span class="dim">(${GEAR[id].wt}wt) ${GEAR[id].desc}</span>`).join("<br>")
+  :'<span class="dim">empty pack — g to take gear from the ground</span>';
+ const near=cur().foes.filter(f=>f.hp>0).sort((a,b)=>dist(a,p)-dist(b,p))[0];
+ $("threat").innerHTML=near&&dist(near,p)<=9?`<b style="color:${FOES[near.type].c}">${FOES[near.type].ch} ${FOES[near.type].name}</b> ${near.hp}/${near.maxhp} HP, ${dist(near,p)} tiles ${near.awake?"<span class='bad'>— hunting you</span>":"— unaware"}<br><span class="dim">${FOES[near.type].desc}</span>`
+  :'<span class="dim">nothing near. The pass is quiet. It is lying.</span>';
+ $("log").innerHTML=G.log.slice(-8).map(l=>`<div class="${l.cls}">${esc(l.m)}</div>`).join("");}
+function showOverlay(html){$("overlay").innerHTML=`<div class="sheet">${html}</div>`;$("overlay").classList.remove("hidden");}
+function hideOverlay(){$("overlay").classList.add("hidden");}
+function showTitle(){showOverlay(`<div class="art">        /\\          /\\
+       /  \\   /\\   /  \\
+      / /\\ \\ /  \\ / /\\ \\
+     /_/  \\_\\/    \\/_/  \\_\\</div>
+ <h1>WHEN THE <span class="gold">MOUNTAIN</span> CALLS</h1>
+ <p>One adventurer <b>@</b>, a seeded mountain pass of <b>nine connected regions</b>, one keyboard turn at a time.
+ The seed deals one quest — <b>recover a relic</b>, <b>break a curse</b>, or <b>drive out a beast</b> — at the Summit Shrine.
+ <b>One clue on the way is true</b> and points the way. The gear you choose to carry is how you survive the hazards,
+ and when you turn back, <b>the pass has changed</b>: rockfall, new weather, fresh hunters. Death ends the run.</p>
+ <p class="dim">Ordinary encounters are the game: archers keep range, goats telegraph charges, acolytes heal,
+ cutpurses steal your gear, shieldbearers must be flanked, keg goblins explode on their friends.
+ Terrain is a weapon. Your load is a decision. Retreat is a move.</p>
+ <p>Seed <input id="titleSeed" size="18" placeholder="blank = daily seed"> <button id="startBtn">▶ Cross the pass</button>
+ <button id="titleHelp">? How to play</button></p>
+ <p class="dim">Move: arrows / WASD / QEZC diagonals · . wait-brace · f fire · t throw bomb · g take · e interact · 1–9 use/equip · x drop · m pass map</p>`);
+ $("startBtn").onclick=()=>{hideOverlay();start($("titleSeed").value.trim());};
+ $("titleHelp").onclick=showHelp;}
+function showHelp(){showOverlay(`<h1>HOW TO PLAY</h1><table>
+ <tr><td>arrows / WASD</td><td>move one tile (bump a foe to attack; spear strikes at reach 2)</td></tr>
+ <tr><td>Q E Z C</td><td>diagonal moves — flanking shieldbearers, sidestepping goat charges</td></tr>
+ <tr><td>. (wait)</td><td>brace: tower shield blocks, chargers overshoot, archers must come to you</td></tr>
+ <tr><td>f</td><td>fire bow/sling at nearest visible foe in range</td></tr>
+ <tr><td>t</td><td>throw a keg bomb (plus-shaped blast, opens cracked walls ▓)</td></tr>
+ <tr><td>g / x</td><td>take gear / drop last carried item (load cap ${CAP} — heavy armor drowns)</td></tr>
+ <tr><td>1–9</td><td>use or equip carried item (swap weapon/armor mid-fight costs a turn)</td></tr>
+ <tr><td>e</td><td>interact: read the † clue shrine, take/shatter the summit objective</td></tr>
+ <tr><td>m</td><td>the nine-region pass map</td></tr></table>
+ <p><b>Terrain:</b> % thorns bite · ~ deep water drowns heavy armor &amp; splashes loud · , scree wakes foes ·
+ * black ice slides you · ^ lava burns. Rope, boots, crampons each answer one hazard — you cannot carry everything.</p>
+ <p><b>Light vs stealth:</b> lantern &amp; firebrand see farther and reveal ambushers, but foes notice you sooner.
+ A pine cloak does the opposite. Choose per region.</p>
+ <p><b>The return:</b> finishing the quest transforms every region. Save a bomb, a smoke pellet, or a blink scroll for the walk home.</p>
+ <p><button onclick="hideOverlay()">← Back to the pass</button></p>`);}
+function showPassMap(){const rows=REGIONS.map((R,i)=>`<tr><td>${i+1}. ${R.name}</td>
+ <td>${i===G.region?"<b class='gold'>YOU ARE HERE</b>":G.regions[i].visited?"crossed":"unseen"}</td>
+ <td class="dim">${HAZ[R.haz].name} · ${[...new Set(R.foes)].map(f=>FOES[f].name).join(", ")}</td></tr>`).join("");
+ showOverlay(`<h1>THE PASS</h1><p class="dim">West home ← · nine regions · → Summit Shrine. ${G.transformed?"The pass has changed for the return.":""}</p>
+ <table>${rows}</table><p><button onclick="hideOverlay()">← Back</button></p>`);}
+function showEnd(){showOverlay(`<h1>${G.won?"🏔 THE MOUNTAIN LETS YOU GO":"☠ DEATH ENDS THE RUN"}</h1>
+ <p>${esc(G.endMsg||"")}</p>
+ <table><tr><td>seed</td><td>${esc(G.seed)}</td></tr><tr><td>quest</td><td>${G.quest.title} ${G.objectiveDone?"(done)":"(unfinished)"}</td></tr>
+ <tr><td>turns / kills</td><td>${G.turn} / ${G.kills}</td></tr>
+ <tr><td>reached</td><td>region ${G.region+1}/9 — ${REGIONS[G.region].name}</td></tr>
+ <tr><td>clue</td><td>${G.clueFound?"found and true":"never read"}</td></tr>
+ <tr><td>carried out</td><td>${GEAR[G.player.weapon].name}, ${GEAR[G.player.armor].name}${G.player.inv.length?", "+G.player.inv.map(id=>GEAR[id].name).join(", "):""}</td></tr></table>
+ <p><button id="againSame">↻ Same seed, wiser</button> <button id="againNew">▶ New seed</button></p>`);
+ $("againSame").onclick=()=>{hideOverlay();start(G.seed);};
+ $("againNew").onclick=()=>{hideOverlay();start("pass-"+Math.floor(Math.random()*1e9));};}
+function start(seed){newGame(seed||undefined);render();}
+document.addEventListener("keydown",e=>{if(!$("overlay").classList.contains("hidden")){
+   if(e.key==="Escape"||e.key==="?")hideOverlay();return;}
+  if(e.target.tagName==="INPUT")return;
+  const k=e.key.toLowerCase();const moves={arrowup:[0,-1],w:[0,-1],arrowdown:[0,1],s:[0,1],
+   arrowleft:[-1,0],a:[-1,0],arrowright:[1,0],d2:[1,0],q:[-1,-1],e2:[1,-1],z:[-1,1],c:[1,1]};
+  if(k==="d"&&e.shiftKey){dropItem();return;}
+  if(k==="arrowright"||k==="d"&&false){}
+  if(moves[k]&&k!=="d2"&&k!=="e2"){e.preventDefault();tryMove(...moves[k]);return;}
+  if(k==="d"){tryMove(1,0);return;}            // WASD east; drop is Shift+D / x
+  if(k==="x"){dropItem();return;}
+  if(k==="e"){interact();return;}
+  if(k==="."||k===" "){e.preventDefault();waitTurn();return;}
+  if(k==="f")fireRanged();else if(k==="t")throwBomb();else if(k==="g")pickup();
+  else if(k==="m")showPassMap();else if(k==="?")showHelp();
+  else if(/^[1-9]$/.test(k))useItem(+k-1);});
+$("newRun").onclick=()=>{hideOverlay();start($("seedIn").value.trim()||undefined);};
+$("helpBtn").onclick=showHelp;$("mapBtn").onclick=showPassMap;
+$("waitBtn").onclick=waitTurn;$("fireBtn").onclick=fireRanged;
+/* demo scenes for screenshots / deterministic checks: ?seed=X&scene=title|play|summit|help|map|return */
+const q=new URLSearchParams(location.search);
+start(q.get("seed")||undefined);
+const scene=q.get("scene");
+if(scene==="title"||!scene&&!q.get("seed"))showTitle();
+else if(scene==="help")showHelp();
+else if(scene==="map"){G.region=4;G.regions.forEach((r,i)=>r.visited=i<=4);G.player.x=8;G.player.y=cur().westY;render();showPassMap();}
+else if(scene==="summit"||scene==="return"){G.region=8;G.regions.forEach(r=>r.visited=true);
+ G.player.x=30;G.player.y=12;G.player.inv=["firebrand","lantern","potion","bomb","smoke"];
+ G.clueFound=true;wakeAll(99);
+ if(scene==="return"){G.objectiveDone=true;G.phase="return";G.region=4;G.player.x=22;G.player.y=cur().westY;transformPass();}
+ render();}
+else if(scene==="play"){G.region=2;G.regions.forEach((r,i)=>r.visited=i<=2);
+ G.player.x=14;G.player.y=cur().westY;G.player.inv=["spear","lantern","potion","bomb","ration"];
+ G.clueFound=true;wakeAll(99);render();}
+window.__game={get G(){return G},newGame,tryMove,waitTurn,fireRanged,useItem,interact,pickup,REGIONS,FOES,GEAR,QUESTS};
+</script></body></html>
