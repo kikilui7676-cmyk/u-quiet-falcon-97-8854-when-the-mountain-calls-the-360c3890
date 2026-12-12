@@ -11,7 +11,8 @@ Open `game/index.html` in a desktop browser — no build, no network. Move with 
 ## Run it
 
 ```sh
-node main.ts   # copies game/ + screenshots/ to $MAKEFUN_OUTPUT_DIR (or /output)
+node main.ts   # stages game/ + screenshots/ to $MAKEFUN_OUTPUT_DIR (or /output)
+               # and writes dossier.json there with vendor/makefun-game.ts
 # then open game/index.html in a browser
 ```
 

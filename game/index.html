@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>When the Mountain Calls — The ASCII Roguelike</title>
 <style>
-:root{--bg:#0b0e14;--panel:#121826;--ink:#d8e2f0;--dim:#7d8aa5;--gold:#facf1a;--line:#26314a}
+:root{--bg:#101623;--panel:#1c2740;--ink:#eef3ff;--dim:#b9c8e2;--gold:#facf1a;--line:#3d4f78}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 700px at 50% -10%,#1b2742,var(--bg));color:var(--ink);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-height:100vh}
 header{display:flex;justify-content:space-between;align-items:baseline;padding:10px 18px 4px;max-width:1440px;margin:auto}
 h1{font-size:19px;margin:0;letter-spacing:.06em}h1 b{color:var(--gold)} .sub{color:var(--dim);font-size:12px}
@@ -41,7 +41,7 @@ button{cursor:pointer}button:hover{border-color:var(--gold);color:var(--gold)}
 <div class="card"><h2>NEAREST THREAT</h2><div id="threat"></div></div>
 <div class="card"><h2>LOG</h2><div id="log"></div></div>
 </aside></main>
-<div id="overlay" class="overlay"></div>
+<div id="overlay" class="overlay hidden"></div>
 <script>
 "use strict";
 /* ============ seeded RNG (deterministic per seed) ============ */
@@ -451,7 +451,7 @@ function render(){if(!G)return;const p=G.player,r=cur(),R=REGIONS[G.region],rad=
   for(const gf of r.foes)if(gf.tele&&vis){for(let s=1;s<=4;s++)
    if(x===gf.x+gf.tele[0]*s&&y===gf.y+gf.tele[1]*s&&!(x===p.x&&y===p.y)){ch="!";c="#ff4d6d";}}
   if(x===p.x&&y===p.y){ch="@";c="#ffffff";}
-  const dim=vis?"":"opacity:.45;";
+  const dim=vis?"":"opacity:.8;";
   let bg=(x===p.x&&y===p.y)?"background:#3a4a6a;border-radius:3px;":"";
   if(!bg&&t==="#")bg="background:#1a2236;";
   if(!bg&&t==="H")bg="background:#241a26;";
@@ -554,6 +554,9 @@ $("waitBtn").onclick=waitTurn;$("fireBtn").onclick=fireRanged;
 const q=new URLSearchParams(location.search);
 start(q.get("seed")||undefined);
 const scene=q.get("scene");
+/* demo scenes show the whole region, as a player who crossed it would
+   remember it — a screenshot of mostly-unseen tiles reads as empty */
+function revealAll(){cur().seen.forEach(row=>row.fill(true));}
 if(scene==="title"||!scene&&!q.get("seed"))showTitle();
 else if(scene==="help")showHelp();
 else if(scene==="map"){G.region=4;G.regions.forEach((r,i)=>r.visited=i<=4);G.player.x=8;G.player.y=cur().westY;render();showPassMap();}
@@ -561,9 +564,9 @@ else if(scene==="summit"||scene==="return"){G.region=8;G.regions.forEach(r=>r.vi
  G.player.x=30;G.player.y=12;G.player.inv=["firebrand","lantern","potion","bomb","smoke"];
  G.clueFound=true;wakeAll(99);
  if(scene==="return"){G.objectiveDone=true;G.phase="return";G.region=4;G.player.x=22;G.player.y=cur().westY;transformPass();}
- render();}
+ revealAll();render();}
 else if(scene==="play"){G.region=2;G.regions.forEach((r,i)=>r.visited=i<=2);
  G.player.x=14;G.player.y=cur().westY;G.player.inv=["spear","lantern","potion","bomb","ration"];
- G.clueFound=true;wakeAll(99);render();}
+ G.clueFound=true;wakeAll(99);revealAll();render();}
 window.__game={get G(){return G},newGame,tryMove,waitTurn,fireRanged,useItem,interact,pickup,REGIONS,FOES,GEAR,QUESTS};
 </script></body></html>
